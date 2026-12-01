@@ -1,0 +1,16 @@
+{
+  "name": "이천사업소 발전운영팀 Operation Order",
+  "short_name": "OP ORDER",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#111218",
+  "theme_color": "#16181f",
+  "icons": [
+    {
+      "src": "icon.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
