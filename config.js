@@ -8,3 +8,10 @@ export const firebaseConfig = {
   projectId: "oporder-d29d8",
   appId: "1:56045690838:web:3825af54ca1512a1510e77"
 };
+
+// 알림 (푸시) 설정. 둘 다 공개되어도 되는 값입니다. 비공개 키는 Cloudflare 쪽에만 둡니다.
+// pushWorkerUrl 을 비워 두면 알림 기능이 꺼집니다.
+export const pushConfig = {
+  pushWorkerUrl: "https://oporder-push.kimgh870209.workers.dev/notify",
+  vapidPublicKey: "BGwQOmCt1tzWTypkUh3LEIqqtLsRAjsT4dxoAxU-_fBGRm30mQMwZHzZoJPVRGTSsfxQW-hGx5w-aQiPzsyVgkQ"
+};

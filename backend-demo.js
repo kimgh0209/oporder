@@ -53,6 +53,7 @@ export function createDemo() {
     },
     async getReads(orderId) { return reads.filter(r => r.orderId === orderId); },
     async listMembers() { return members.map(m => ({ ...m })); },
+    async savePush() {}, async removePush() {}, async notifyNewOrder() { return { total: 2, ok: 2 }; },
     async setMemberRole(id, role) { members.find(m => m.uid === id).role = role; },
     async addMember(id, password, name, role = "viewer") { members.push({ uid: uid(), id, name, role, active: true }); },
     async setMemberActive(id, active) { members.find(m => m.uid === id).active = active; }

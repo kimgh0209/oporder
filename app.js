@@ -1,4 +1,4 @@
-import { firebaseConfig } from "./config.js";
+import { firebaseConfig, pushConfig } from "./config.js";
 import { h, today, uid, stamp, status, shrink, toCSV } from "./util.js";
 
 const view = document.getElementById("view"), msgEl = document.getElementById("msg"), whoEl = document.getElementById("who");
@@ -23,6 +23,56 @@ const readState = o => { const r = myReads.get(o.id); return !r ? "none" : r.rev
 const needsRead = o => !o.archive && !canEdit(o) && readState(o) !== "ok";
 const uniq = key => [...new Set(orders.map(o => o[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ko"));
 const fail = () => say("처리하지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요.", true);
+
+/* 알림(푸시): 새 지시가 올라오면 폰에 알림. 기기마다 한 번 켜야 합니다. */
+const pushOk = () => !api.demo && !!pushConfig.pushWorkerUrl && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const standalone = () => window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const keyBytes = s => { s = s.replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "="; return Uint8Array.from(atob(s), c => c.charCodeAt(0)); };
+const pushReg = () => navigator.serviceWorker.register("sw.js").then(() => navigator.serviceWorker.ready);
+const currentSub = async () => { const reg = await navigator.serviceWorker.getRegistration(); return reg ? reg.pushManager.getSubscription() : null; };
+async function enablePush() {
+  if (isIos && !standalone()) throw new Error("ios-browser");
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") throw new Error("denied");
+  const reg = await pushReg();
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(pushConfig.vapidPublicKey) });
+  await api.savePush(sub);
+}
+async function disablePush() {
+  const sub = await currentSub();
+  if (sub) { await api.removePush(sub.endpoint).catch(() => {}); await sub.unsubscribe(); }
+}
+// 로그인할 때 이미 알림을 켠 기기면 이 계정으로 다시 연결해 둡니다.
+async function syncPush() {
+  try { if (pushOk() && Notification.permission === "granted") { await pushReg(); const s = await currentSub(); if (s) await api.savePush(s); } } catch (e) { console.error(e); }
+}
+function pushError(e) {
+  if (e.message === "ios-browser") return "아이폰은 홈 화면에 추가한 OP ORDER 앱에서만 알림을 켤 수 있어요. 공유 버튼 → 홈 화면에 추가를 한 뒤, 그 아이콘으로 열어서 다시 눌러 주세요.";
+  if (e.message === "denied") return "알림이 막혀 있어요. 폰 설정에서 OP ORDER(또는 브라우저)의 알림을 허용해 주세요.";
+  return "알림을 켜지 못했어요. 인터넷 연결을 확인하고 다시 시도하세요.";
+}
+function pushButton() {
+  if (!pushOk()) return null;
+  const b = h("button", { type: "button", id: "push-btn" }, "알림 확인 중…");
+  let on = false;
+  const refresh = async () => {
+    const s = await currentSub().catch(() => null);
+    on = !!s && Notification.permission === "granted";
+    b.textContent = on ? "알림 끄기" : "알림 켜기";
+  };
+  b.addEventListener("click", async () => {
+    b.disabled = true;
+    try {
+      if (on) { await disablePush(); say("이 기기의 알림을 껐어요."); }
+      else { await enablePush(); say("알림을 켰어요. 새 지시가 올라오면 알려드려요."); }
+    } catch (e) { console.error(e); say(pushError(e), true); }
+    await refresh(); b.disabled = false;
+  });
+  refresh();
+  return b;
+}
 
 function open(...nodes) { screen++; redrawList = null; view.replaceChildren(...nodes.filter(Boolean)); window.scrollTo(0, 0); return screen; }
 const back = () => h("div", { class: "actions" }, h("button", { type: "button", onclick: () => { say(""); showList(); } }, "← 목록"));
@@ -195,8 +245,13 @@ function showList() {
         h("button", { type: "button", onclick: () => { filter = blank(); showList(); } }, "조건 초기화"))),
     count, selBar, list,
     api.demo ? null : h("div", { class: "actions", style: "margin-top:16px" },
+      pushButton(),
       h("button", { type: "button", onclick: showPassword }, "비밀번호 변경"),
-      action("로그아웃", () => api.logout())));
+      action("로그아웃", async () => {
+        try { const s = pushOk() ? await currentSub() : null; if (s) await api.removePush(s.endpoint); } catch (e) { console.error(e); }
+        await api.logout();
+      })),
+    !api.demo && pushOk() && isIos && !standalone() ? h("div", { class: "note" }, "아이폰에서 알림을 받으려면 공유 버튼 → `홈 화면에 추가`로 앱을 만든 뒤, 그 아이콘으로 열어서 `알림 켜기`를 눌러 주세요.") : null);
   redrawList = draw;
   draw();
 }
@@ -311,6 +366,8 @@ async function showForm(old) {
   const camIn = fileInput("f-cam", true), pick = fileInput("f-photo", false);
   const reconfirm = h("input", { type: "checkbox", id: "f-reconfirm", style: "width:auto;margin-right:8px" });
   reconfirm.checked = true;
+  const notifyBox = h("input", { type: "checkbox", id: "f-notify", style: "width:auto;margin-right:8px" });
+  notifyBox.checked = true;
   const submit = h("button", { type: "submit", class: "primary" }, "저장");
   open(h("form", { class: "panel", novalidate: "", onpaste: e => {
     const imgs = [...(e.clipboardData ? e.clipboardData.files : [])].filter(x => x.type && x.type.startsWith("image/"));
@@ -332,6 +389,12 @@ async function showForm(old) {
       const saved = { ...next, photoCount: changedPhotos ? photos.length : next.photoCount };
       if (i >= 0) orders[i] = saved; else orders.push(saved);
       sortOrders(); showDetail(next.id); say("저장했습니다.");
+      if (!old && notifyBox.checked && !next.archive && pushConfig.pushWorkerUrl) {
+        say("저장했습니다. 팀원에게 알림을 보내는 중…");
+        api.notifyNewOrder(pushConfig.pushWorkerUrl)
+          .then(r => say(`저장했습니다. 알림을 ${r.ok}명에게 보냈어요.`))
+          .catch(() => say("지시는 저장했지만 알림은 보내지 못했어요.", true));
+      }
     } catch (ex) { console.error(ex); err.textContent = "저장하지 못했습니다. 인터넷 연결을 확인하세요."; submit.disabled = false; }
   } },
     h("h2", {}, old ? "지시 수정" : "새 지시 등록"),
@@ -344,7 +407,7 @@ async function showForm(old) {
       h("div", { class: "actions" }, h("button", { type: "button", onclick: () => camIn.click() }, "사진 찍기"),
         h("button", { type: "button", onclick: () => pick.click() }, "앨범·파일에서 고르기")), camIn, pick, preview),
     isAdmin() ? h("label", {}, archiveBox, "과거 자료로 두기 (팀원이 확인하지 않아도 됨)") : null,
-    old ? h("label", {}, reconfirm, "팀원이 다시 확인하도록 하기") : null, err,
+    old ? h("label", {}, reconfirm, "팀원이 다시 확인하도록 하기") : (pushConfig.pushWorkerUrl ? h("label", {}, notifyBox, "저장하면 팀원에게 알림 보내기") : null), err,
     h("div", { class: "actions" }, submit, h("button", { type: "button", onclick: () => old ? showDetail(old.id) : showList() }, "취소"))));
   drawPhotos();
 }
@@ -459,6 +522,7 @@ function onUser(user, problem) {
   if (!user) { showLogin(); if (problem) say(problem, true); return; }
   say("");
   showList();
+  syncPush();
   const lost = e => { console.error(e); say("자료를 불러오지 못했습니다. 인터넷 연결과 권한을 확인하세요.", true); };
   stops.push(api.watchOrders(list => { orders = list; sortOrders(); if (redrawList) redrawList(); }, lost));
   stops.push(api.watchMyReads(list => { myReads = new Map(list.map(r => [r.orderId, r])); if (redrawList) redrawList(); }, lost));

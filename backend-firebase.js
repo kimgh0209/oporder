@@ -2,7 +2,7 @@
 import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, initializeAuth, inMemoryPersistence, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword,
   signOut, updatePassword, reauthenticateWithCredential, EmailAuthProvider } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, collection, doc, getDoc, getDocs, setDoc, updateDoc, query, where, onSnapshot, writeBatch, serverTimestamp }
+import { getFirestore, collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, query, where, onSnapshot, writeBatch, serverTimestamp }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 // 아이디를 Firebase 가 요구하는 이메일 형태로 바꿉니다. 실제 메일 주소가 아닙니다.
@@ -39,6 +39,20 @@ export function createFirebase(config) {
           cb(null, "사용자 정보를 읽지 못했습니다. 인터넷 연결과 설정을 확인하세요.");
         }
       });
+    },
+    // ===== 알림(푸시) 구독 =====
+    pushId: async endpoint => me.uid + "_" + [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(endpoint)))].slice(0, 10).map(b => b.toString(16).padStart(2, "0")).join(""),
+    async savePush(sub) {
+      const j = sub.toJSON(), id = await this.pushId(sub.endpoint);
+      await setDoc(doc(db, "push", id), { uid: me.uid, name: me.name, endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, at: serverTimestamp() });
+    },
+    async removePush(endpoint) { await deleteDoc(doc(db, "push", await this.pushId(endpoint))); },
+    // 새 지시를 올린 뒤 팀원에게 알림을 보내 달라고 알림 서버에 요청
+    async notifyNewOrder(url) {
+      const token = await auth.currentUser.getIdToken();
+      const r = await fetch(url, { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: "{}" });
+      if (!r.ok) throw new Error("push " + r.status);
+      return r.json();
     },
     login: (id, pw) => signInWithEmailAndPassword(auth, toEmail(id), pw),
     logout: () => signOut(auth),
