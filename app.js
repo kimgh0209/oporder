@@ -11,12 +11,16 @@ let screen = 0;          // 화면이 바뀌면 늦게 도착한 결과를 버�
 let redrawList = null;
 
 const say = (t, err) => { msgEl.textContent = t || ""; msgEl.className = "msg" + (err ? " err" : ""); };
-const isAdmin = () => me && me.role === "admin";
+const isAdmin = () => !!me && me.role === "admin";
+const isEditor = () => !!me && me.role === "editor";            // 팀장: 새 지시 등록, 본인이 올린 지시 수정·종료
+const isStaff = () => isAdmin() || isEditor();
+const canEdit = o => isAdmin() || (isEditor() && !!o.authorUid && o.authorUid === me.uid);
+const roleName = r => (r === "admin" ? "관리자" : r === "editor" ? "팀장(등록 가능)" : "팀원");
 const field = (label, el) => h("label", {}, label, el);
 const select = (id, opts, value, onchange) => h("select", { id, value, onchange }, opts.map(([v, t]) => h("option", { value: v }, t)));
 const readState = o => { const r = myReads.get(o.id); return !r ? "none" : r.rev < o.rev ? "old" : "ok"; };
 // 과거 자료(archive)는 팀원이 확인하지 않아도 되는 자료입니다.
-const needsRead = o => !o.archive && readState(o) !== "ok";
+const needsRead = o => !o.archive && !canEdit(o) && readState(o) !== "ok";
 const uniq = key => [...new Set(orders.map(o => o[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ko"));
 const fail = () => say("처리하지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요.", true);
 
@@ -161,24 +165,25 @@ function showList() {
         h("span", { class: "body" }, h("strong", {}, o.title),
           h("span", { class: "meta" }, h("span", { class: "pill " + cls }, label), o.cat ? h("span", { class: "cat" }, o.cat) : null, o.who,
             o.equip ? "· " + o.equip : null, o.photoCount ? "· 사진 " + o.photoCount : null,
-            isAdmin() || o.archive ? null : r === "ok" ? "· 확인함" : h("span", { class: "todo" }, r === "old" ? "수정됨 · 다시 확인" : "미확인"))));
+            canEdit(o) || o.archive ? null : r === "ok" ? "· 확인함" : h("span", { class: "todo" }, r === "old" ? "수정됨 · 다시 확인" : "미확인"))));
       if (selecting) {
         const cb = h("input", { type: "checkbox", class: "pick", "aria-label": "선택: " + o.title, onchange: e => toggle(o.id, e.target.checked) });
         cb.checked = picked.has(o.id);
         return h("div", { class: "item" + (cb.checked ? " picked" : "") }, cb, rowBtn);
       }
-      const quick = isAdmin() ? quickClose(o) : null;
+      const quick = canEdit(o) ? quickClose(o) : null;
       return quick ? h("div", { class: "item" }, rowBtn, quick) : rowBtn;
     }));
   };
   const set = k => e => { filter[k] = e.target.value; draw(); };
   open(
-    isAdmin() ? h("div", { class: "actions" },
+    isStaff() ? h("div", { class: "actions" },
       h("button", { type: "button", class: "primary", onclick: () => showForm(null) }, "새 지시 등록"),
-      h("button", { type: "button", onclick: () => { selecting = !selecting; picked.clear(); draw(); } }, "선택해서 삭제"),
-      h("button", { type: "button", onclick: showMembers }, "사용자 관리"),
-      h("button", { type: "button", onclick: showImport }, "자료 가져오기"),
-      h("button", { type: "button", onclick: exportCSV }, "엑셀용 저장")) : null,
+      ...(isAdmin() ? [
+        h("button", { type: "button", onclick: () => { selecting = !selecting; picked.clear(); draw(); } }, "선택해서 삭제"),
+        h("button", { type: "button", onclick: showMembers }, "사용자 관리"),
+        h("button", { type: "button", onclick: showImport }, "자료 가져오기"),
+        h("button", { type: "button", onclick: exportCSV }, "엑셀용 저장")] : [])) : null,
     h("div", { class: "tabs" }, h("input", { type: "search", id: "q", placeholder: "검색: 제목, 내용, 설비", "aria-label": "검색", value: filter.q, oninput: set("q") })),
     tabs,
     h("details", { open: (filter.who || filter.cat || filter.from || filter.to) ? "" : null }, h("summary", {}, "기간·지시자·분류로 찾기"),
@@ -216,15 +221,15 @@ async function showDetail(id) {
     ["적용 기간", `${o.start || o.date} ~ ${o.end || "별도 해제 시까지"}`], o.src ? ["출처", o.src] : null, o.note ? ["비고", o.note] : null]
     .filter(Boolean).map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]).flat());
   let buttons;
-  if (isAdmin()) {
+  if (canEdit(o)) {
     let armed = false;
     buttons = [
       h("button", { type: "button", class: "primary", onclick: () => showForm(o) }, "수정"),
       action(o.closed ? "종료 해제" : "종료 처리", async () => { await api.saveOrder({ ...o, closed: !o.closed }, null); await showDetail(id); }),
-      action("삭제", async b => {
+      ...(isAdmin() ? [action("삭제", async b => {
         if (!armed) { armed = true; b.textContent = "한 번 더 누르면 삭제"; return; }
         await api.deleteOrder(o); showList(); say("삭제했습니다.");
-      }, "danger")];
+      }, "danger")] : [])];
   } else if (o.archive) {
     buttons = [h("span", { class: "sub" }, "과거 자료예요. 확인하지 않아도 돼요.")];
   } else {
@@ -240,11 +245,11 @@ async function showDetail(id) {
     const photos = await api.getPhotos(o);
     if (token !== screen) return;
     photoBox.replaceChildren(...photos.filter(p => p.startsWith("data:image/")).map((p, i) => h("figure", {}, h("img", { src: p, alt: "첨부 사진 " + (i + 1), onclick: () => zoom(p) }))));
-    if (!isAdmin() || o.archive) return;
+    if (!canEdit(o) || o.archive) return;
     const [reads, members] = await Promise.all([api.getReads(o.id), api.listMembers()]);
     if (token !== screen) return;
     const done = new Map(reads.filter(r => r.rev >= o.rev).map(r => [r.uid, r]));
-    const targets = members.filter(m => m.active && m.role !== "admin");
+    const targets = members.filter(m => m.active && m.role !== "admin" && m.uid !== o.authorUid);
     const confirmed = targets.filter(m => done.has(m.uid));
     readBox.replaceChildren(h("section", { class: "panel" },
       h("h3", {}, `확인 현황: ${targets.length}명 중 ${confirmed.length}명`),
@@ -267,7 +272,7 @@ async function showForm(old) {
     catch (e) { showList(); return fail(); }
     if (token !== screen) return;
   }
-  const o = old || { date: today(), who: "팀장", equip: "", title: "", body: "", start: "", end: "" };
+  const o = old || { date: today(), who: isEditor() ? me.name : "팀장", equip: "", title: "", body: "", start: "", end: "" };
   const input = (id, type, value) => h("input", { id, type, value });
   const listInput = (id, value, list) => h("input", { id, type: "text", value, list });
   const f = { date: input("f-date", "date", o.date), who: listInput("f-who", o.who, "dl-who"),
@@ -318,7 +323,7 @@ async function showForm(old) {
     if (!v.date) return void (err.textContent = "지시일을 선택하세요.");
     if (v.end && v.end < (v.start || v.date)) return void (err.textContent = "종료일이 시작일보다 빠릅니다.");
     if (busy) return void (err.textContent = "사진을 처리하는 중입니다. 잠시 후 저장하세요.");
-    const next = { id: uid(), closed: false, rev: 1, photoCount: 0, ...(old || {}), ...v, archive: archiveBox.checked };
+    const next = { id: uid(), closed: false, rev: 1, photoCount: 0, authorUid: me.uid, ...(old || {}), ...v, archive: isAdmin() ? archiveBox.checked : false };
     if (old && reconfirm.checked) next.rev = old.rev + 1;
     submit.disabled = true;
     try {
@@ -338,7 +343,7 @@ async function showForm(old) {
       h("div", { class: "sub" }, `메일이나 문서는 찍거나 캡처해서 넣으세요. PC에서는 캡처한 화면을 복사한 뒤 이 화면에서 붙여넣기(Ctrl+V)도 돼요. 최대 ${MAX_PHOTOS}장.`),
       h("div", { class: "actions" }, h("button", { type: "button", onclick: () => camIn.click() }, "사진 찍기"),
         h("button", { type: "button", onclick: () => pick.click() }, "앨범·파일에서 고르기")), camIn, pick, preview),
-    h("label", {}, archiveBox, "과거 자료로 두기 (팀원이 확인하지 않아도 됨)"),
+    isAdmin() ? h("label", {}, archiveBox, "과거 자료로 두기 (팀원이 확인하지 않아도 됨)") : null,
     old ? h("label", {}, reconfirm, "팀원이 다시 확인하도록 하기") : null, err,
     h("div", { class: "actions" }, submit, h("button", { type: "button", onclick: () => old ? showDetail(old.id) : showList() }, "취소"))));
   drawPhotos();
@@ -399,6 +404,7 @@ async function showMembers() {
   const name = h("input", { id: "m-name" });
   const id = h("input", { id: "m-id", autocapitalize: "none", autocomplete: "off" });
   const pw = h("input", { id: "m-pw", autocomplete: "off" });
+  const roleSel = select("m-role", [["viewer", "팀원 (보기·확인만)"], ["editor", "팀장 (새 지시 등록 가능)"]], "viewer");
   const add = h("button", { type: "submit", class: "primary" }, "사용자 추가");
   const form = h("form", { class: "panel", novalidate: "", onsubmit: async e => {
     e.preventDefault();
@@ -407,22 +413,24 @@ async function showMembers() {
     if (!/^[a-z0-9._-]{3,30}$/.test(i)) return say("아이디는 영문 소문자와 숫자 3~30자로 입력하세요.", true);
     if (pw.value.length < 8) return say("비밀번호는 8자 이상으로 입력하세요.", true);
     add.disabled = true;
-    try { await api.addMember(i, pw.value, n); name.value = id.value = pw.value = ""; say(`${n} 사용자를 추가했습니다.`); await load(); }
+    try { await api.addMember(i, pw.value, n, roleSel.value); name.value = id.value = pw.value = ""; say(`${n} 사용자를 추가했습니다.`); await load(); }
     catch (ex) {
       console.error(ex);
       say(ex.code === "auth/email-already-in-use" ? "이미 사용 중인 아이디입니다." : "추가하지 못했습니다. 인터넷 연결과 설정을 확인하세요.", true);
     }
     add.disabled = false;
-  } }, h("h3", {}, "새 팀원"), field("이름", name), field("아이디", id), field("처음 비밀번호 (8자 이상)", pw), add);
+  } }, h("h3", {}, "새 사용자"), field("이름", name), field("아이디", id), field("처음 비밀번호 (8자 이상)", pw), field("권한", roleSel), add);
   const token = open(back(), form, h("section", { class: "panel" }, h("h3", {}, "팀원 목록"), list));
   async function load() {
     const members = await api.listMembers();
     if (token !== screen) return;
     members.sort((a, b) => a.name.localeCompare(b.name, "ko"));
-    list.replaceChildren(...members.map(m => h("li", {},
-      h("span", {}, `${m.name} (${m.id || "-"})`, m.active ? "" : " · 사용 중지"),
+    list.replaceChildren(...members.map(m => h("li", { class: "member" },
+      h("span", {}, `${m.name} (${m.id || "-"})`, h("br"), h("span", { class: "sub" }, roleName(m.role) + (m.active ? "" : " · 사용 중지"))),
       m.role === "admin" ? h("span", { class: "sub" }, "관리자")
-        : action(m.active ? "사용 중지" : "다시 사용", async () => { await api.setMemberActive(m.uid, !m.active); await load(); }, m.active ? "danger" : ""))));
+        : h("span", { class: "actions" },
+          action(m.role === "editor" ? "팀원으로 변경" : "팀장 권한 주기", async () => { await api.setMemberRole(m.uid, m.role === "editor" ? "viewer" : "editor"); await load(); }),
+          action(m.active ? "사용 중지" : "다시 사용", async () => { await api.setMemberActive(m.uid, !m.active); await load(); }, m.active ? "danger" : "")))));
   }
   load().catch(fail);
 }

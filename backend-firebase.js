@@ -92,13 +92,14 @@ export function createFirebase(config) {
       const s = await getDocs(collection(db, "members"));
       return s.docs.map(d => ({ ...d.data(), uid: d.id }));
     },
-    async addMember(id, password, name) {
+    setMemberRole: (uid, role) => updateDoc(doc(db, "members", uid), { role }),
+    async addMember(id, password, name, role = "viewer") {
       // 관리자 로그인이 유지되도록 별도의 임시 연결에서 계정을 만듭니다.
       const temp = initializeApp(config, "temp-" + Date.now());
       try {
         const tempAuth = initializeAuth(temp, { persistence: inMemoryPersistence });
         const cred = await createUserWithEmailAndPassword(tempAuth, toEmail(id), password);
-        await setDoc(doc(db, "members", cred.user.uid), { id: id.trim().toLowerCase(), name, role: "viewer", active: true });
+        await setDoc(doc(db, "members", cred.user.uid), { id: id.trim().toLowerCase(), name, role: role === "editor" ? "editor" : "viewer", active: true });
         await signOut(tempAuth);
       } finally { await deleteApp(temp); }
     },

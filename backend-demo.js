@@ -4,6 +4,7 @@ import { shift, uid } from "./util.js";
 export function createDemo() {
   const members = [
     { uid: "a", id: "admin", name: "관리자(예시)", role: "admin", active: true },
+    { uid: "d", id: "park", name: "박팀장(예시)", role: "editor", active: true },
     { uid: "b", id: "kim", name: "김근무(예시)", role: "viewer", active: true },
     { uid: "c", id: "lee", name: "이교대(예시)", role: "viewer", active: true }
   ];
@@ -26,7 +27,7 @@ export function createDemo() {
   return {
     demo: true,
     start(cb) { onUser = cb; cb(me); },
-    switchRole() { me = me.role === "admin" ? members[1] : members[0]; onUser(me); },
+    switchRole() { me = members[(members.indexOf(me) + 1) % members.length]; onUser(me); },
     watchOrders(cb) { onOrders = cb; cb(orders.slice()); return () => { onOrders = null; }; },
     watchMyReads(cb) { onReads = cb; cb(reads.filter(r => r.uid === me.uid)); return () => { onReads = null; }; },
     async saveOrder(o, newPhotos) {
@@ -52,7 +53,8 @@ export function createDemo() {
     },
     async getReads(orderId) { return reads.filter(r => r.orderId === orderId); },
     async listMembers() { return members.map(m => ({ ...m })); },
-    async addMember(id, password, name) { members.push({ uid: uid(), id, name, role: "viewer", active: true }); },
+    async setMemberRole(id, role) { members.find(m => m.uid === id).role = role; },
+    async addMember(id, password, name, role = "viewer") { members.push({ uid: uid(), id, name, role, active: true }); },
     async setMemberActive(id, active) { members.find(m => m.uid === id).active = active; }
   };
 }
