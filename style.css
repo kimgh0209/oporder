@@ -56,3 +56,32 @@ ul.people{list-style:none;margin:0;padding:0}
 ul.people li{display:flex;justify-content:space-between;align-items:center;gap:8px;border-top:1px solid var(--line);padding:8px 0;overflow-wrap:anywhere}
 .msg{font-size:14px;color:var(--accent)}.msg:not(:empty){margin:6px 0}
 .msg.err{color:var(--danger)}
+/* 선택 삭제, 사진, 설비 선택 */
+.selbar{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}.selbar:empty{display:none}
+input.pick{width:26px;height:26px;padding:0;flex:0 0 auto;align-self:center;accent-color:var(--accent)}
+.item.picked .row{border-color:var(--accent)}
+.photosec{display:grid;gap:8px;border-top:1px solid var(--line);padding-top:12px}
+.equip{display:grid;gap:6px}
+.photos img{cursor:zoom-in}
+.zoom{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.88);display:grid;place-items:center;padding:12px;cursor:zoom-out}
+.zoom img{max-width:100%;max-height:100%;object-fit:contain}
+.zoomx{position:fixed;top:calc(8px + env(safe-area-inset-top,0px));right:12px}
+.row,.item{min-width:0}
+/* 창을 작게 줄여 쓸 때: 윗부분과 버튼을 줄여 목록이 더 많이 보이게 */
+@media (max-width:480px),(max-height:700px){
+  .wrap{padding-top:calc(8px + env(safe-area-inset-top,0px));padding-bottom:calc(20px + env(safe-area-inset-bottom,0px))}
+  .hero{margin-bottom:8px;border-radius:12px}
+  .brand{padding:6px 12px}.brand img{width:88px}.who{font-size:12px}
+  h1{padding:8px 14px 12px}
+  .team{font-size:12px}.name{font-size:clamp(24px,9vw,34px)}
+  button{min-height:38px;padding:6px 10px;font-size:14px}
+  .actions,.selbar{gap:6px}
+  .tabs{margin:6px 0}
+  .row{padding:8px;gap:8px}.date{flex-basis:44px;padding-right:6px}.date b{font-size:16px}
+  .panel{padding:12px;gap:10px}
+  .note{padding:8px;font-size:13px}
+}
+@media (max-width:360px){
+  .grid{grid-template-columns:1fr}
+  .quick{min-width:46px;padding:0 6px}
+}

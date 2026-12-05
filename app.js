@@ -3,7 +3,8 @@ import { h, today, uid, stamp, status, shrink, toCSV } from "./util.js";
 
 const view = document.getElementById("view"), msgEl = document.getElementById("msg"), whoEl = document.getElementById("who");
 const ISSUERS = ["소장", "팀장", "기타"];
-const MAX_PHOTOS = 5;
+const EQUIPS = ["GT", "ST", "HRSG", "C/T", "Chemical", "W/WWT", "기타"];
+const MAX_PHOTOS = 10;
 const blank = () => ({ q: "", status: "all", who: "", cat: "", from: "", to: "", unread: false });
 let api, me, orders = [], myReads = new Map(), filter = blank(), stops = [];
 let screen = 0;          // 화면이 바뀌면 늦게 도착한 결과를 버립니다.
@@ -57,6 +58,20 @@ function matches(o) {
   return filter.q.toLowerCase().split(/\s+/).every(w => hay.includes(w));
 }
 
+// 사진을 눌러 크게 보기
+function zoom(src) {
+  const close = () => { box.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = e => { if (e.key === "Escape") close(); };
+  const box = h("div", { class: "zoom", role: "dialog", "aria-label": "사진 크게 보기", onclick: close },
+    h("img", { src, alt: "크게 본 사진" }), h("button", { type: "button", class: "zoomx", onclick: close }, "닫기"));
+  document.addEventListener("keydown", onKey);
+  document.body.append(box);
+}
+
+// 선택해서 삭제 (관리자)
+let selecting = false;
+const picked = new Set();
+
 // 목록에서 바로 종료 처리 (관리자). 기한이 지나 저절로 종료된 건에는 버튼이 없습니다.
 function quickClose(o) {
   if (status(o)[0] === "end" && !o.closed) return null;
@@ -80,10 +95,47 @@ function quickClose(o) {
 }
 
 function showList() {
+  selecting = false; picked.clear();
   const list = h("div", { class: "list" }), tabs = h("div", { class: "tabs" }), count = h("div", { class: "sub" });
+  const selBar = h("div", { class: "selbar" });
+  const toggle = (id, on) => { if (on === undefined ? !picked.has(id) : on) picked.add(id); else picked.delete(id); draw(); };
+  const drawSelBar = found => {
+    selBar.replaceChildren();
+    if (!selecting) return;
+    const n = picked.size, all = found.length > 0 && found.every(o => picked.has(o.id));
+    let armed = false;
+    const del = action(n ? `선택 삭제 (${n}건)` : "삭제할 항목을 고르세요", async b => {
+      if (!picked.size) return;
+      const targets = orders.filter(o => picked.has(o.id));
+      if (!armed) { armed = true; b.textContent = `정말 삭제? 한 번 더 누르면 ${targets.length}건이 영구 삭제돼요`; return; }
+      const gone = new Set();
+      try {
+        for (let i = 0; i < targets.length; i += 8) {
+          const part = targets.slice(i, i + 8);
+          await Promise.all(part.map(o => api.deleteOrder(o)));
+          part.forEach(o => gone.add(o.id));
+          say(`${gone.size} / ${targets.length}건 삭제 중…`);
+        }
+        orders = orders.filter(o => !gone.has(o.id));
+        selecting = false; picked.clear(); draw();
+        say(`${gone.size}건을 삭제했어요.`);
+      } catch (e) {
+        console.error(e);
+        orders = orders.filter(o => !gone.has(o.id)); picked.clear(); draw();
+        say(`${gone.size}건까지 삭제하고 나머지는 실패했어요. 다시 시도하세요.`, true);
+      }
+    }, "danger");
+    del.disabled = !n;
+    selBar.replaceChildren(
+      h("button", { type: "button", onclick: () => { if (all) found.forEach(o => picked.delete(o.id)); else found.forEach(o => picked.add(o.id)); draw(); } },
+        all ? "선택 모두 해제" : `이 화면 ${found.length}건 모두 선택`),
+      del,
+      h("button", { type: "button", onclick: () => { selecting = false; picked.clear(); draw(); } }, "선택 끝내기"));
+  };
   const draw = () => {
     const found = orders.filter(matches);
-    count.textContent = `${found.length} / ${orders.length}건`;
+    count.textContent = `${found.length} / ${orders.length}건` + (selecting ? ` · ${picked.size}건 선택` : "");
+    drawSelBar(found);
     const tab = (label, on, click) => h("button", { type: "button", "aria-pressed": String(on), onclick: () => { click(); draw(); } }, label);
     const todo = orders.filter(o => status(o)[0] !== "end" && needsRead(o)).length;
     tabs.replaceChildren(
@@ -95,12 +147,17 @@ function showList() {
     }
     list.replaceChildren(...found.map(o => {
       const [cls, label] = status(o), r = readState(o);
-      const rowBtn = h("button", { type: "button", class: "row", onclick: () => { say(""); showDetail(o.id); } },
+      const rowBtn = h("button", { type: "button", class: "row", onclick: () => { if (selecting) toggle(o.id); else { say(""); showDetail(o.id); } } },
         h("span", { class: "date" }, h("span", {}, o.date.slice(0, 4)), h("b", {}, o.date.slice(5).replace("-", "."))),
         h("span", { class: "body" }, h("strong", {}, o.title),
           h("span", { class: "meta" }, h("span", { class: "pill " + cls }, label), o.cat ? h("span", { class: "cat" }, o.cat) : null, o.who,
             o.equip ? "· " + o.equip : null, o.photoCount ? "· 사진 " + o.photoCount : null,
             isAdmin() || o.archive ? null : r === "ok" ? "· 확인함" : h("span", { class: "todo" }, r === "old" ? "수정됨 · 다시 확인" : "미확인"))));
+      if (selecting) {
+        const cb = h("input", { type: "checkbox", class: "pick", "aria-label": "선택: " + o.title, onchange: e => toggle(o.id, e.target.checked) });
+        cb.checked = picked.has(o.id);
+        return h("div", { class: "item" + (cb.checked ? " picked" : "") }, cb, rowBtn);
+      }
       const quick = isAdmin() ? quickClose(o) : null;
       return quick ? h("div", { class: "item" }, rowBtn, quick) : rowBtn;
     }));
@@ -109,10 +166,11 @@ function showList() {
   open(
     isAdmin() ? h("div", { class: "actions" },
       h("button", { type: "button", class: "primary", onclick: () => showForm(null) }, "새 지시 등록"),
+      h("button", { type: "button", onclick: () => { selecting = !selecting; picked.clear(); draw(); } }, "선택해서 삭제"),
       h("button", { type: "button", onclick: showMembers }, "사용자 관리"),
       h("button", { type: "button", onclick: showImport }, "자료 가져오기"),
       h("button", { type: "button", onclick: exportCSV }, "엑셀용 저장")) : null,
-    h("div", { class: "tabs" }, h("input", { type: "search", id: "q", placeholder: "검색: 제목, 내용, 설비, 번호", "aria-label": "검색", value: filter.q, oninput: set("q") })),
+    h("div", { class: "tabs" }, h("input", { type: "search", id: "q", placeholder: "검색: 제목, 내용, 설비", "aria-label": "검색", value: filter.q, oninput: set("q") })),
     tabs,
     h("details", { open: (filter.who || filter.cat || filter.from || filter.to) ? "" : null }, h("summary", {}, "기간·지시자·분류로 찾기"),
       h("div", { class: "grid" },
@@ -121,7 +179,7 @@ function showList() {
         field("지시자", select("who", [["", "모두"], ...[...new Set([...ISSUERS, ...uniq("who")])].map(i => [i, i])], filter.who, set("who"))),
         field("분류", select("cat", [["", "모두"], ...uniq("cat").map(i => [i, i])], filter.cat, set("cat"))),
         h("button", { type: "button", onclick: () => { filter = blank(); showList(); } }, "조건 초기화"))),
-    count, list,
+    count, selBar, list,
     api.demo ? null : h("div", { class: "actions", style: "margin-top:16px" },
       h("button", { type: "button", onclick: showPassword }, "비밀번호 변경"),
       action("로그아웃", () => api.logout())));
@@ -145,7 +203,7 @@ async function showDetail(id) {
   const [cls, label] = status(o);
   const photoBox = h("div", { class: "photos" }, o.photoCount ? "사진 불러오는 중…" : null);
   const readBox = h("div", {});
-  const dl = h("dl", {}, [["문서번호", o.no || "-"], ["지시일", o.date], ["지시자", o.who], o.cat ? ["분류", o.cat] : null, ["대상 설비", o.equip || "-"],
+  const dl = h("dl", {}, [o.no ? ["문서번호", o.no] : null, ["지시일", o.date], ["지시자", o.who], o.cat ? ["분류", o.cat] : null, ["대상 설비", o.equip || "-"],
     ["적용 기간", `${o.start || o.date} ~ ${o.end || "별도 해제 시까지"}`], o.src ? ["출처", o.src] : null, o.note ? ["비고", o.note] : null]
     .filter(Boolean).map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]).flat());
   let buttons;
@@ -172,7 +230,7 @@ async function showDetail(id) {
   try {
     const photos = await api.getPhotos(o);
     if (token !== screen) return;
-    photoBox.replaceChildren(...photos.filter(p => p.startsWith("data:image/")).map((p, i) => h("figure", {}, h("img", { src: p, alt: "첨부 사진 " + (i + 1) }))));
+    photoBox.replaceChildren(...photos.filter(p => p.startsWith("data:image/")).map((p, i) => h("figure", {}, h("img", { src: p, alt: "첨부 사진 " + (i + 1), onclick: () => zoom(p) }))));
     if (!isAdmin() || o.archive) return;
     const [reads, members] = await Promise.all([api.getReads(o.id), api.listMembers()]);
     if (token !== screen) return;
@@ -200,35 +258,53 @@ async function showForm(old) {
     catch (e) { showList(); return fail(); }
     if (token !== screen) return;
   }
-  const o = old || { no: "", date: today(), who: "팀장", equip: "", title: "", body: "", start: "", end: "" };
+  const o = old || { date: today(), who: "팀장", equip: "", title: "", body: "", start: "", end: "" };
   const input = (id, type, value) => h("input", { id, type, value });
   const listInput = (id, value, list) => h("input", { id, type: "text", value, list });
-  const f = { no: input("f-no", "text", o.no), date: input("f-date", "date", o.date), who: listInput("f-who", o.who, "dl-who"),
-    cat: listInput("f-cat", o.cat || "", "dl-cat"),
-    equip: input("f-equip", "text", o.equip), title: input("f-title", "text", o.title), body: h("textarea", { id: "f-body", value: o.body }),
+  const f = { date: input("f-date", "date", o.date), who: listInput("f-who", o.who, "dl-who"),
+    title: input("f-title", "text", o.title), body: h("textarea", { id: "f-body", value: o.body }),
     note: h("textarea", { id: "f-note", value: o.note || "", style: "min-height:70px" }),
     start: input("f-start", "date", o.start), end: input("f-end", "date", o.end) };
+  // 대상 설비: 목록에서 고르거나 '직접입력'
+  const equipSel = h("select", { id: "f-equip-sel" }, [["", "선택 안 함"], ...EQUIPS.map(e => [e, e]), ["__custom", "직접입력"]].map(([v, t]) => h("option", { value: v }, t)));
+  const customEquip = !!o.equip && !EQUIPS.includes(o.equip);
+  const equipTxt = h("input", { id: "f-equip", type: "text", placeholder: "설비 이름을 직접 입력", value: customEquip ? o.equip : "" });
+  equipSel.value = customEquip ? "__custom" : (o.equip || "");
+  const syncEquip = () => { equipTxt.hidden = equipSel.value !== "__custom"; };
+  equipSel.addEventListener("change", () => { syncEquip(); if (!equipTxt.hidden) equipTxt.focus(); });
+  syncEquip();
+  const getEquip = () => (equipSel.value === "__custom" ? equipTxt.value.trim() : equipSel.value);
   const datalist = (id, values) => h("datalist", { id }, values.map(v => h("option", { value: v })));
   const archiveBox = h("input", { type: "checkbox", id: "f-archive", style: "width:auto;margin-right:8px" });
   archiveBox.checked = !!o.archive;
   const preview = h("div", { class: "photos" }), err = h("div", { class: "msg err", role: "alert" });
-  const drawPhotos = () => preview.replaceChildren(...photos.map((p, i) => h("figure", {}, h("img", { src: p, alt: "첨부 사진 " + (i + 1) }),
+  const drawPhotos = () => preview.replaceChildren(...photos.map((p, i) => h("figure", {}, h("img", { src: p, alt: "첨부 사진 " + (i + 1), onclick: () => zoom(p) }),
     h("button", { type: "button", class: "danger", onclick: () => { photos.splice(i, 1); changedPhotos = true; drawPhotos(); } }, "사진 빼기"))));
-  const pick = h("input", { type: "file", id: "f-photo", accept: "image/*", multiple: "", onchange: async () => {
-    const files = [...pick.files]; pick.value = ""; err.textContent = ""; busy++;
+  // 사진 넣기: 찍기 / 앨범·파일 / 복사한 화면 붙여넣기(Ctrl+V)
+  const addFiles = async list => {
+    const files = [...list].filter(x => x.type && x.type.startsWith("image/"));
+    if (!files.length) return;
+    err.textContent = ""; busy++;
     for (const file of files) {
       if (photos.length >= MAX_PHOTOS) { err.textContent = `사진은 ${MAX_PHOTOS}장까지 넣을 수 있습니다.`; break; }
       try { photos.push(await shrink(file)); changedPhotos = true; drawPhotos(); }
       catch (e) { err.textContent = "사진을 읽지 못했습니다. JPG나 PNG 사진을 선택하세요."; }
     }
     busy--;
-  } });
+  };
+  const fileInput = (id, camera) => h("input", { type: "file", id, accept: "image/*", hidden: "", ...(camera ? { capture: "environment" } : { multiple: "" }),
+    onchange: e => { const list = [...e.target.files]; e.target.value = ""; addFiles(list); } });
+  const camIn = fileInput("f-cam", true), pick = fileInput("f-photo", false);
   const reconfirm = h("input", { type: "checkbox", id: "f-reconfirm", style: "width:auto;margin-right:8px" });
   reconfirm.checked = true;
   const submit = h("button", { type: "submit", class: "primary" }, "저장");
-  open(h("form", { class: "panel", novalidate: "", onsubmit: async e => {
+  open(h("form", { class: "panel", novalidate: "", onpaste: e => {
+    const imgs = [...(e.clipboardData ? e.clipboardData.files : [])].filter(x => x.type && x.type.startsWith("image/"));
+    if (imgs.length) { e.preventDefault(); addFiles(imgs); }
+  }, onsubmit: async e => {
     e.preventDefault(); err.textContent = "";
     const v = Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value.trim()]));
+    v.equip = getEquip();
     if (!v.title) return void (err.textContent = "제목을 입력하세요.");
     if (!v.date) return void (err.textContent = "지시일을 선택하세요.");
     if (v.end && v.end < (v.start || v.date)) return void (err.textContent = "종료일이 시작일보다 빠릅니다.");
@@ -246,9 +322,13 @@ async function showForm(old) {
   } },
     h("h2", {}, old ? "지시 수정" : "새 지시 등록"),
     field("제목 (필수)", f.title),
-    h("div", { class: "grid" }, field("지시일", f.date), field("지시자", f.who), field("분류", f.cat), field("문서번호", f.no), field("대상 설비", f.equip), field("적용 시작일", f.start), field("종료일 (없으면 비움)", f.end)),
-    datalist("dl-who", [...new Set([...ISSUERS, ...uniq("who")])]), datalist("dl-cat", uniq("cat")),
-    field("지시 내용", f.body), field("비고", f.note), field(`문서 사진 (최대 ${MAX_PHOTOS}장)`, pick), preview,
+    h("div", { class: "grid" }, field("지시일", f.date), field("지시자", f.who), field("대상 설비", h("div", { class: "equip" }, equipSel, equipTxt)), field("적용 시작일", f.start), field("종료일 (없으면 비움)", f.end)),
+    datalist("dl-who", [...new Set([...ISSUERS, ...uniq("who")])]),
+    field("지시 내용", f.body), field("비고", f.note),
+    h("section", { class: "photosec" }, h("h3", {}, "사진·캡처 첨부"),
+      h("div", { class: "sub" }, `메일이나 문서는 찍거나 캡처해서 넣으세요. PC에서는 캡처한 화면을 복사한 뒤 이 화면에서 붙여넣기(Ctrl+V)도 돼요. 최대 ${MAX_PHOTOS}장.`),
+      h("div", { class: "actions" }, h("button", { type: "button", onclick: () => camIn.click() }, "사진 찍기"),
+        h("button", { type: "button", onclick: () => pick.click() }, "앨범·파일에서 고르기")), camIn, pick, preview),
     h("label", {}, archiveBox, "과거 자료로 두기 (팀원이 확인하지 않아도 됨)"),
     old ? h("label", {}, reconfirm, "팀원이 다시 확인하도록 하기") : null, err,
     h("div", { class: "actions" }, submit, h("button", { type: "button", onclick: () => old ? showDetail(old.id) : showList() }, "취소"))));
