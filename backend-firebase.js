@@ -113,7 +113,7 @@ export function createFirebase(config) {
       try {
         const tempAuth = initializeAuth(temp, { persistence: inMemoryPersistence });
         const cred = await createUserWithEmailAndPassword(tempAuth, toEmail(id), password);
-        await setDoc(doc(db, "members", cred.user.uid), { id: id.trim().toLowerCase(), name, role: role === "editor" ? "editor" : "viewer", active: true });
+        await setDoc(doc(db, "members", cred.user.uid), { id: id.trim().toLowerCase(), name, role: role === "editor" ? "editor" : role === "part" ? "part" : "viewer", active: true });
         await signOut(tempAuth);
       } finally { await deleteApp(temp); }
     },

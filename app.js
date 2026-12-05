@@ -15,7 +15,10 @@ const isAdmin = () => !!me && me.role === "admin";
 const isEditor = () => !!me && me.role === "editor";            // 팀장: 새 지시 등록, 본인이 올린 지시 수정·종료
 const isStaff = () => isAdmin() || isEditor();
 const canEdit = o => isAdmin() || (isEditor() && !!o.authorUid && o.authorUid === me.uid);
-const roleName = r => (r === "admin" ? "관리자" : r === "editor" ? "팀장(등록 가능)" : "팀원");
+// 파트장(part)은 팀원(viewer)과 권한이 같고, 이름표만 다릅니다.
+const roleName = r => (r === "admin" ? "관리자" : r === "editor" ? "팀장(등록 가능)" : r === "part" ? "파트장" : "팀원");
+const ROLE_WORDS = { "팀원": "viewer", "파트장": "part", "팀장": "editor" };
+const ID_OK = i => /^[a-z0-9._-]{3,30}$/.test(i) || /^[^\s@]{1,40}@[^\s@]+\.[^\s@]{2,}$/.test(i);
 const field = (label, el) => h("label", {}, label, el);
 const select = (id, opts, value, onchange) => h("select", { id, value, onchange }, opts.map(([v, t]) => h("option", { value: v }, t)));
 const readState = o => { const r = myReads.get(o.id); return !r ? "none" : r.rev < o.rev ? "old" : "ok"; };
@@ -467,13 +470,13 @@ async function showMembers() {
   const name = h("input", { id: "m-name" });
   const id = h("input", { id: "m-id", autocapitalize: "none", autocomplete: "off" });
   const pw = h("input", { id: "m-pw", autocomplete: "off" });
-  const roleSel = select("m-role", [["viewer", "팀원 (보기·확인만)"], ["editor", "팀장 (새 지시 등록 가능)"]], "viewer");
+  const roleSel = select("m-role", [["viewer", "팀원 (보기·확인만)"], ["part", "파트장 (팀원과 같은 권한)"], ["editor", "팀장 (새 지시 등록 가능)"]], "viewer");
   const add = h("button", { type: "submit", class: "primary" }, "사용자 추가");
   const form = h("form", { class: "panel", novalidate: "", onsubmit: async e => {
     e.preventDefault();
     const n = name.value.trim(), i = id.value.trim().toLowerCase();
     if (!n) return say("이름을 입력하세요.", true);
-    if (!/^[a-z0-9._-]{3,30}$/.test(i) && !/^[^\s@]{1,40}@[^\s@]+\.[^\s@]{2,}$/.test(i)) return say("아이디는 영문 소문자와 숫자 3~30자, 또는 이메일 주소로 입력하세요.", true);
+    if (!ID_OK(i)) return say("아이디는 영문 소문자와 숫자 3~30자, 또는 이메일 주소로 입력하세요.", true);
     if (pw.value.length < 8) return say("비밀번호는 8자 이상으로 입력하세요.", true);
     add.disabled = true;
     try { await api.addMember(i, pw.value, n, roleSel.value); name.value = id.value = pw.value = ""; say(`${n} 사용자를 추가했습니다.`); await load(); }
@@ -483,7 +486,62 @@ async function showMembers() {
     }
     add.disabled = false;
   } }, h("h3", {}, "새 사용자"), field("이름", name), field("아이디", id), field("처음 비밀번호 (8자 이상)", pw), field("권한", roleSel), add);
-  const token = open(back(), form, h("section", { class: "panel" }, h("h3", {}, "팀원 목록"), list));
+  // 여러 명 한꺼번에 추가: 사번 목록을 붙여넣고, 처음 비밀번호는 모두 같은 값으로 만듭니다.
+  const bulkText = h("textarea", { id: "bulk-text", style: "min-height:140px", placeholder: "한 줄에 한 명씩\nS1086 홍길동\nS1087 김철수 파트장\nS1088 이영희 팀장\n(엑셀의 사번·이름·직책 칸을 복사해 붙여넣어도 돼요)" });
+  const bulkPw = h("input", { id: "bulk-pw", autocomplete: "off" });
+  const bulkInfo = h("div", { class: "sub", role: "status" });
+  let bulkRows = [];
+  const parseBulk = () => {
+    const rows = [], errs = [], seen = new Set();
+    bulkText.value.split(/\r?\n/).forEach((raw, n) => {
+      const line = raw.trim(); if (!line) return;
+      let t = /[\t,]/.test(line) ? line.split(/[\t,]+/).map(s => s.trim()).filter(Boolean) : line.split(/\s+/);
+      const last = t[t.length - 1];
+      let role = "viewer";
+      if (t.length >= 3 && ROLE_WORDS[last]) { role = ROLE_WORDS[last]; t = t.slice(0, -1); }
+      const id = (t[0] || "").toLowerCase(), nm = t.slice(1).join(" ").trim();
+      if (!ID_OK(id)) errs.push(`${n + 1}번째 줄: 아이디(사번)를 확인하세요`);
+      else if (!nm) errs.push(`${n + 1}번째 줄: 이름이 없어요`);
+      else if (seen.has(id)) errs.push(`${n + 1}번째 줄: ${id} 가 두 번 들어 있어요`);
+      else { seen.add(id); rows.push({ id, name: nm, role }); }
+    });
+    return { rows, errs };
+  };
+  const bulkBtn = action("한꺼번에 추가", async b => {
+    const { rows, errs } = parseBulk();
+    if (errs.length) { bulkInfo.textContent = errs.slice(0, 5).join(" / "); return; }
+    if (!rows.length) { bulkInfo.textContent = "추가할 사람이 없어요. 사번과 이름을 한 줄씩 넣어 주세요."; return; }
+    if (bulkPw.value.length < 8) { bulkInfo.textContent = "처음 비밀번호는 8자 이상으로 입력하세요."; return; }
+    const key = rows.map(r => r.id + ":" + r.role + ":" + r.name).join("|") + "|" + bulkPw.value.length;
+    if (b.dataset.armed !== key) {
+      b.dataset.armed = key;
+      const cnt = rows.reduce((o, r) => (o[roleName(r.role)] = (o[roleName(r.role)] || 0) + 1, o), {});
+      bulkInfo.textContent = `${rows.length}명 (${Object.entries(cnt).map(([k, v]) => `${k} ${v}`).join(", ")}). 맞으면 버튼을 한 번 더 누르세요.`;
+      b.textContent = `${rows.length}명 추가하기`; return;
+    }
+    const done = [], failed = [];
+    for (const r of rows) {
+      try { await api.addMember(r.id, bulkPw.value, r.name, r.role); done.push(r.id); }
+      catch (ex) { console.error(ex); failed.push(`${r.id}(${ex.code === "auth/email-already-in-use" ? "이미 있음" : "실패"})`); }
+      bulkInfo.textContent = `${done.length + failed.length} / ${rows.length}명 처리 중…`;
+    }
+    b.dataset.armed = ""; b.textContent = "한꺼번에 추가";
+    bulkInfo.textContent = `${done.length}명을 추가했어요.` + (failed.length ? ` 못 한 사람: ${failed.join(", ")}` : "");
+    if (!failed.length) { bulkText.value = ""; bulkPw.value = ""; }
+    await load();
+  }, "primary");
+  const bulk = h("details", { class: "panel" }, h("summary", {}, "여러 명 한꺼번에 추가 (사번 목록)"),
+    h("div", { class: "sub" }, "아이디는 사번, 권한은 줄 끝에 `파트장` 또는 `팀장`을 적으면 되고 안 적으면 팀원이에요. 처음 비밀번호는 모두 같은 값으로 만들어져요."),
+    field("사번 · 이름 · (직책) 목록", bulkText), field("처음 비밀번호 (8자 이상, 모두 같은 값)", bulkPw), bulkInfo, h("div", { class: "actions" }, bulkBtn));
+  const token = open(back(), form, bulk, h("section", { class: "panel" }, h("h3", {}, "팀원 목록"), list));
+  const roleDropdown = m => {
+    const sel = h("select", { class: "rolesel", "aria-label": m.name + " 권한", onchange: async e => {
+      try { await api.setMemberRole(m.uid, e.target.value); say(`${m.name}: ${roleName(e.target.value)}(으)로 바꿨어요.`); await load(); }
+      catch (ex) { console.error(ex); fail(); await load(); }
+    } }, [["viewer", "팀원"], ["part", "파트장"], ["editor", "팀장(등록 가능)"]].map(([v, t]) => h("option", { value: v }, t)));
+    sel.value = ["viewer", "part", "editor"].includes(m.role) ? m.role : "viewer";
+    return sel;
+  };
   async function load() {
     const members = await api.listMembers();
     if (token !== screen) return;
@@ -492,7 +550,7 @@ async function showMembers() {
       h("span", {}, `${m.name} (${m.id || "-"})`, h("br"), h("span", { class: "sub" }, roleName(m.role) + (m.active ? "" : " · 사용 중지"))),
       m.role === "admin" ? h("span", { class: "sub" }, "관리자")
         : h("span", { class: "actions" },
-          action(m.role === "editor" ? "팀원으로 변경" : "팀장 권한 주기", async () => { await api.setMemberRole(m.uid, m.role === "editor" ? "viewer" : "editor"); await load(); }),
+          roleDropdown(m),
           action(m.active ? "사용 중지" : "다시 사용", async () => { await api.setMemberActive(m.uid, !m.active); await load(); }, m.active ? "danger" : "")))));
   }
   load().catch(fail);

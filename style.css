@@ -68,6 +68,7 @@ input[type="date"],input[type="search"]{-webkit-appearance:none;appearance:none;
 input.pick{width:26px;height:26px;padding:0;flex:0 0 auto;align-self:center;accent-color:var(--accent)}
 .item.picked .row{border-color:var(--accent)}
 ul.people li.member{flex-wrap:wrap}
+select.rolesel{width:auto;min-height:38px;padding:4px 8px}
 ul.people li.member .actions{margin-left:auto}
 .photosec{display:grid;gap:8px;border-top:1px solid var(--line);padding-top:12px}
 .equip{display:grid;gap:6px}
