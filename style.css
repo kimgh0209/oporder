@@ -56,6 +56,13 @@ ul.people{list-style:none;margin:0;padding:0}
 ul.people li{display:flex;justify-content:space-between;align-items:center;gap:8px;border-top:1px solid var(--line);padding:8px 0;overflow-wrap:anywhere}
 .msg{font-size:14px;color:var(--accent)}.msg:not(:empty){margin:6px 0}
 .msg.err{color:var(--danger)}
+/* 입력칸 때문에 화면이 넓어지거나 확대되지 않게 (글자 16px 이상, 날짜칸 폭 고정) */
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+input,select,textarea{font-size:16px!important;max-width:100%;min-width:0}
+input[type="date"],input[type="search"]{-webkit-appearance:none;appearance:none;display:block;min-height:44px}
+.wrap{overflow-x:clip}
+.grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr))}
+.grid>*{min-width:0}
 /* 선택 삭제, 사진, 설비 선택 */
 .selbar{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}.selbar:empty{display:none}
 input.pick{width:26px;height:26px;padding:0;flex:0 0 auto;align-self:center;accent-color:var(--accent)}
