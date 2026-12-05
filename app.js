@@ -5,7 +5,7 @@ const view = document.getElementById("view"), msgEl = document.getElementById("m
 const ISSUERS = ["소장", "팀장", "기타"];
 const EQUIPS = ["GT", "ST", "HRSG", "C/T", "Chemical", "W/WWT", "기타"];
 const MAX_PHOTOS = 10;
-const blank = () => ({ q: "", status: "all", who: "", cat: "", from: "", to: "", unread: false });
+const blank = () => ({ q: "", status: "live", who: "", cat: "", from: "", to: "", unread: false });
 let api, me, orders = [], myReads = new Map(), filter = blank(), stops = [];
 let screen = 0;          // 화면이 바뀌면 늦게 도착한 결과를 버립니다.
 let redrawList = null;
