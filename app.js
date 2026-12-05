@@ -24,7 +24,11 @@ const field = (label, el) => h("label", {}, label, el);
 const select = (id, opts, value, onchange) => h("select", { id, value, onchange }, opts.map(([v, t]) => h("option", { value: v }, t)));
 const readState = o => { const r = myReads.get(o.id); return !r ? "none" : r.rev < o.rev ? "old" : "ok"; };
 // 과거 자료(archive)는 팀원이 확인하지 않아도 되는 자료입니다.
-const needsRead = o => !o.archive && !canEdit(o) && readState(o) !== "ok";
+// 확인(확인함)을 누르는 사람: 팀원·파트장·관리자. 팀장은 올리는 사람이라 확인 대상이 아니고, 본인이 올린 지시도 제외.
+// (관리자도 팀원이자 파트장이라 다른 사람이 올린 지시는 확인함을 누릅니다.)
+const canConfirm = () => !!me && me.role !== "editor";
+const mustRead = o => canConfirm() && !o.archive && !(o.authorUid && o.authorUid === me.uid);
+const needsRead = o => mustRead(o) && readState(o) !== "ok";
 const uniq = key => [...new Set(orders.map(o => o[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ko"));
 const fail = () => say("처리하지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요.", true);
 
@@ -207,7 +211,7 @@ function showList() {
     const todo = orders.filter(o => status(o)[0] !== "end" && needsRead(o)).length;
     tabs.replaceChildren(
       ...[["all", "전체"], ["live", "진행중"], ["soon", "예정"], ["end", "종료"]].map(([v, t]) => tab(t, filter.status === v, () => { filter.status = v; })),
-      ...(isAdmin() ? [] : [tab(`미확인만 (진행·예정 ${todo})`, filter.unread, () => { filter.unread = !filter.unread; })]));
+      ...(!canConfirm() ? [] : [tab(`미확인만 (진행·예정 ${todo})`, filter.unread, () => { filter.unread = !filter.unread; })]));
     if (!found.length) {
       list.replaceChildren(h("div", { class: "note" }, orders.length ? "조건에 맞는 지시가 없습니다." : "등록된 지시가 없습니다."));
       return;
@@ -219,7 +223,7 @@ function showList() {
         h("span", { class: "body" }, h("strong", {}, o.title),
           h("span", { class: "meta" }, h("span", { class: "pill " + cls }, label), o.audience === "leaders" ? h("span", { class: "cat lead" }, "파트장 이상만") : null, o.cat ? h("span", { class: "cat" }, o.cat) : null, o.who,
             o.equip ? "· " + o.equip : null, o.photoCount ? "· 사진 " + o.photoCount : null,
-            canEdit(o) || o.archive ? null : r === "ok" ? "· 확인함" : h("span", { class: "todo" }, r === "old" ? "수정됨 · 다시 확인" : "미확인"))));
+            !mustRead(o) ? null : r === "ok" ? "· 확인함" : h("span", { class: "todo" }, r === "old" ? "수정됨 · 다시 확인" : "미확인"))));
       if (selecting) {
         const cb = h("input", { type: "checkbox", class: "pick", "aria-label": "선택: " + o.title, onchange: e => toggle(o.id, e.target.checked) });
         cb.checked = picked.has(o.id);
@@ -280,6 +284,11 @@ async function showDetail(id) {
     ["적용 기간", `${o.start || o.date} ~ ${o.end || "별도 해제 시까지"}`], o.src ? ["출처", o.src] : null, o.note ? ["비고", o.note] : null]
     .filter(Boolean).map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]).flat());
   let buttons;
+  const confirmButtons = () => {
+    const r = readState(o), mine = myReads.get(o.id);
+    return r === "ok" ? [h("strong", {}, `${stamp(mine.at)} 확인함`)]
+      : [action(r === "old" ? "수정 내용 확인함" : "확인함", async () => { await api.confirm(o); await showDetail(id); say("확인을 기록했습니다."); }, "primary")];
+  };
   if (canEdit(o)) {
     let armed = false;
     buttons = [
@@ -288,13 +297,12 @@ async function showDetail(id) {
       ...(isAdmin() ? [action("삭제", async b => {
         if (!armed) { armed = true; b.textContent = "한 번 더 누르면 삭제"; return; }
         await api.deleteOrder(o); showList(); say("삭제했습니다.");
-      }, "danger")] : [])];
+      }, "danger")] : []),
+      ...(mustRead(o) ? confirmButtons() : [])];
   } else if (o.archive) {
     buttons = [h("span", { class: "sub" }, "과거 자료예요. 확인하지 않아도 돼요.")];
   } else {
-    const r = readState(o), mine = myReads.get(o.id);
-    buttons = r === "ok" ? [h("strong", {}, `${stamp(mine.at)} 확인함`)]
-      : [action(r === "old" ? "수정 내용 확인함" : "확인함", async () => { await api.confirm(o); await showDetail(id); say("확인을 기록했습니다."); }, "primary")];
+    buttons = mustRead(o) ? confirmButtons() : [];
   }
   const token = open(back(), h("article", { class: "panel" },
     h("div", {}, h("span", { class: "pill " + cls }, label)), h("h2", {}, o.title), dl,
@@ -308,8 +316,9 @@ async function showDetail(id) {
     const [reads, members] = await Promise.all([api.getReads(o.id), api.listMembers()]);
     if (token !== screen) return;
     const done = new Map(reads.filter(r => r.rev >= o.rev).map(r => [r.uid, r]));
-    const targets = members.filter(m => m.active && m.role !== "admin" && m.uid !== o.authorUid
-      && (o.audience !== "leaders" || m.role === "part" || m.role === "editor"));
+    // 확인 대상: 팀원·파트장·관리자 (팀장은 올리는 사람이라 제외, 올린 사람 본인도 제외)
+    const targets = members.filter(m => m.active && m.role !== "editor" && m.uid !== o.authorUid
+      && (o.audience !== "leaders" || m.role === "part" || m.role === "admin"));
     const confirmed = targets.filter(m => done.has(m.uid));
     readBox.replaceChildren(h("section", { class: "panel" },
       h("h3", {}, `확인 현황: ${targets.length}명 중 ${confirmed.length}명`),
