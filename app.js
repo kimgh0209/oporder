@@ -132,7 +132,16 @@ function showList() {
       del,
       h("button", { type: "button", onclick: () => { selecting = false; picked.clear(); draw(); } }, "선택 끝내기"));
   };
+  // 지시자·분류 목록은 자료가 도착한 뒤에도 최신 값으로 다시 채웁니다.
+  const whoSel = select("flt-who", [["", "모두"]], filter.who, e => { filter.who = e.target.value; draw(); });
+  const catSel = select("flt-cat", [["", "모두"]], filter.cat, e => { filter.cat = e.target.value; draw(); });
+  const fillSel = (sel, values, cur) => {
+    sel.replaceChildren(...[["", "모두"], ...values.map(v => [v, v])].map(([v, t]) => h("option", { value: v }, t)));
+    sel.value = values.includes(cur) ? cur : "";
+  };
   const draw = () => {
+    fillSel(whoSel, [...new Set([...ISSUERS, ...uniq("who")])], filter.who);
+    fillSel(catSel, uniq("cat"), filter.cat);
     const found = orders.filter(matches);
     count.textContent = `${found.length} / ${orders.length}건` + (selecting ? ` · ${picked.size}건 선택` : "");
     drawSelBar(found);
@@ -176,8 +185,8 @@ function showList() {
       h("div", { class: "grid" },
         field("시작일", h("input", { type: "date", id: "from", value: filter.from, onchange: set("from") })),
         field("마지막일", h("input", { type: "date", id: "to", value: filter.to, onchange: set("to") })),
-        field("지시자", select("who", [["", "모두"], ...[...new Set([...ISSUERS, ...uniq("who")])].map(i => [i, i])], filter.who, set("who"))),
-        field("분류", select("cat", [["", "모두"], ...uniq("cat").map(i => [i, i])], filter.cat, set("cat"))),
+        field("지시자", whoSel),
+        field("분류", catSel),
         h("button", { type: "button", onclick: () => { filter = blank(); showList(); } }, "조건 초기화"))),
     count, selBar, list,
     api.demo ? null : h("div", { class: "actions", style: "margin-top:16px" },
