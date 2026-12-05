@@ -592,7 +592,8 @@ function onUser(user, problem) {
     const missing = orders.filter(o => !o.audience);
     if (isAdmin() && missing.length && !filling) {
       filling = true;
-      api.fillAudience(missing).catch(e => console.error(e)).finally(() => { filling = false; });
+      const n = missing.length;
+      api.fillAudience(missing).then(() => say(`예전 자료 ${n}건에 공개 범위(전체)를 채웠어요.`)).catch(e => { console.error(e); say("예전 자료의 공개 범위를 채우지 못했어요. 다시 로그인해 주세요.", true); }).finally(() => { filling = false; });
     }
   }, lost));
   stops.push(api.watchMyReads(list => { myReads = new Map(list.map(r => [r.orderId, r])); if (redrawList) redrawList(); }, lost));
