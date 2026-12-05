@@ -473,7 +473,7 @@ async function showMembers() {
     e.preventDefault();
     const n = name.value.trim(), i = id.value.trim().toLowerCase();
     if (!n) return say("이름을 입력하세요.", true);
-    if (!/^[a-z0-9._-]{3,30}$/.test(i)) return say("아이디는 영문 소문자와 숫자 3~30자로 입력하세요.", true);
+    if (!/^[a-z0-9._-]{3,30}$/.test(i) && !/^[^\s@]{1,40}@[^\s@]+\.[^\s@]{2,}$/.test(i)) return say("아이디는 영문 소문자와 숫자 3~30자, 또는 이메일 주소로 입력하세요.", true);
     if (pw.value.length < 8) return say("비밀번호는 8자 이상으로 입력하세요.", true);
     add.disabled = true;
     try { await api.addMember(i, pw.value, n, roleSel.value); name.value = id.value = pw.value = ""; say(`${n} 사용자를 추가했습니다.`); await load(); }
