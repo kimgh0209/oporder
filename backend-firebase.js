@@ -60,6 +60,12 @@ export function createFirebase(config) {
       batch.set(doc(db, "orders", id), data);
       await batch.commit();
     },
+    // 정리해 둔 자료를 25건씩 나눠 한꺼번에 등록합니다. 같은 번호가 있으면 덮어씁니다(화면에서 미리 걸러냄).
+    async importOrders(list) {
+      const batch = writeBatch(db);
+      list.forEach(({ id, ...data }) => batch.set(doc(db, "orders", id), data));
+      await batch.commit();
+    },
     async deleteOrder(o) {
       const reads = await getDocs(query(collection(db, "reads"), where("orderId", "==", o.id)));
       const batch = writeBatch(db);

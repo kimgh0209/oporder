@@ -4,7 +4,7 @@ import { h, today, uid, stamp, status, shrink, toCSV } from "./util.js";
 const view = document.getElementById("view"), msgEl = document.getElementById("msg"), whoEl = document.getElementById("who");
 const ISSUERS = ["소장", "팀장", "기타"];
 const MAX_PHOTOS = 5;
-const blank = () => ({ q: "", status: "all", who: "", from: "", to: "", unread: false });
+const blank = () => ({ q: "", status: "all", who: "", cat: "", from: "", to: "", unread: false });
 let api, me, orders = [], myReads = new Map(), filter = blank(), stops = [];
 let screen = 0;          // 화면이 바뀌면 늦게 도착한 결과를 버립니다.
 let redrawList = null;
@@ -14,6 +14,9 @@ const isAdmin = () => me && me.role === "admin";
 const field = (label, el) => h("label", {}, label, el);
 const select = (id, opts, value, onchange) => h("select", { id, value, onchange }, opts.map(([v, t]) => h("option", { value: v }, t)));
 const readState = o => { const r = myReads.get(o.id); return !r ? "none" : r.rev < o.rev ? "old" : "ok"; };
+// 과거 자료(archive)는 팀원이 확인하지 않아도 되는 자료입니다.
+const needsRead = o => !o.archive && readState(o) !== "ok";
+const uniq = key => [...new Set(orders.map(o => o[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ko"));
 const fail = () => say("처리하지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요.", true);
 
 function open(...nodes) { screen++; redrawList = null; view.replaceChildren(...nodes.filter(Boolean)); window.scrollTo(0, 0); return screen; }
@@ -45,11 +48,12 @@ function showLogin() {
 /* 목록 */
 function matches(o) {
   if (filter.status !== "all" && status(o)[0] !== filter.status) return false;
-  if (filter.unread && readState(o) === "ok") return false;
+  if (filter.unread && !needsRead(o)) return false;
   if (filter.who && o.who !== filter.who) return false;
+  if (filter.cat && o.cat !== filter.cat) return false;
   if (filter.from && o.date < filter.from) return false;
   if (filter.to && o.date > filter.to) return false;
-  const hay = [o.no, o.title, o.body, o.equip, o.who, o.date].join(" ").toLowerCase();
+  const hay = [o.no, o.title, o.body, o.equip, o.who, o.cat, o.note, o.date].join(" ").toLowerCase();
   return filter.q.toLowerCase().split(/\s+/).every(w => hay.includes(w));
 }
 
@@ -59,7 +63,7 @@ function showList() {
     const found = orders.filter(matches);
     count.textContent = `${found.length} / ${orders.length}건`;
     const tab = (label, on, click) => h("button", { type: "button", "aria-pressed": String(on), onclick: () => { click(); draw(); } }, label);
-    const todo = orders.filter(o => status(o)[0] !== "end" && readState(o) !== "ok").length;
+    const todo = orders.filter(o => status(o)[0] !== "end" && needsRead(o)).length;
     tabs.replaceChildren(
       ...[["all", "전체"], ["live", "진행중"], ["soon", "예정"], ["end", "종료"]].map(([v, t]) => tab(t, filter.status === v, () => { filter.status = v; })),
       ...(isAdmin() ? [] : [tab(`미확인만 (진행·예정 ${todo})`, filter.unread, () => { filter.unread = !filter.unread; })]));
@@ -72,9 +76,9 @@ function showList() {
       return h("button", { type: "button", class: "row", onclick: () => { say(""); showDetail(o.id); } },
         h("span", { class: "date" }, h("span", {}, o.date.slice(0, 4)), h("b", {}, o.date.slice(5).replace("-", "."))),
         h("span", { class: "body" }, h("strong", {}, o.title),
-          h("span", { class: "meta" }, h("span", { class: "pill " + cls }, label), o.who,
+          h("span", { class: "meta" }, h("span", { class: "pill " + cls }, label), o.cat ? h("span", { class: "cat" }, o.cat) : null, o.who,
             o.equip ? "· " + o.equip : null, o.photoCount ? "· 사진 " + o.photoCount : null,
-            isAdmin() ? null : r === "ok" ? "· 확인함" : h("span", { class: "todo" }, r === "old" ? "수정됨 · 다시 확인" : "미확인"))));
+            isAdmin() || o.archive ? null : r === "ok" ? "· 확인함" : h("span", { class: "todo" }, r === "old" ? "수정됨 · 다시 확인" : "미확인"))));
     }));
   };
   const set = k => e => { filter[k] = e.target.value; draw(); };
@@ -82,14 +86,16 @@ function showList() {
     isAdmin() ? h("div", { class: "actions" },
       h("button", { type: "button", class: "primary", onclick: () => showForm(null) }, "새 지시 등록"),
       h("button", { type: "button", onclick: showMembers }, "사용자 관리"),
+      h("button", { type: "button", onclick: showImport }, "자료 가져오기"),
       h("button", { type: "button", onclick: exportCSV }, "엑셀용 저장")) : null,
     h("div", { class: "tabs" }, h("input", { type: "search", id: "q", placeholder: "검색: 제목, 내용, 설비, 번호", "aria-label": "검색", value: filter.q, oninput: set("q") })),
     tabs,
-    h("details", { open: (filter.who || filter.from || filter.to) ? "" : null }, h("summary", {}, "기간·지시자로 찾기"),
+    h("details", { open: (filter.who || filter.cat || filter.from || filter.to) ? "" : null }, h("summary", {}, "기간·지시자·분류로 찾기"),
       h("div", { class: "grid" },
         field("시작일", h("input", { type: "date", id: "from", value: filter.from, onchange: set("from") })),
         field("마지막일", h("input", { type: "date", id: "to", value: filter.to, onchange: set("to") })),
-        field("지시자", select("who", [["", "모두"], ...ISSUERS.map(i => [i, i])], filter.who, set("who"))),
+        field("지시자", select("who", [["", "모두"], ...[...new Set([...ISSUERS, ...uniq("who")])].map(i => [i, i])], filter.who, set("who"))),
+        field("분류", select("cat", [["", "모두"], ...uniq("cat").map(i => [i, i])], filter.cat, set("cat"))),
         h("button", { type: "button", onclick: () => { filter = blank(); showList(); } }, "조건 초기화"))),
     count, list,
     api.demo ? null : h("div", { class: "actions", style: "margin-top:16px" },
@@ -100,8 +106,8 @@ function showList() {
 }
 
 function exportCSV() {
-  const rows = [["문서번호", "지시일", "지시자", "대상설비", "제목", "내용", "시작일", "종료일", "상태"],
-    ...orders.map(o => [o.no, o.date, o.who, o.equip, o.title, o.body, o.start, o.end, status(o)[1]])];
+  const rows = [["문서번호", "지시일", "지시자", "분류", "대상설비", "제목", "내용", "시작일", "종료일", "상태", "비고"],
+    ...orders.map(o => [o.no, o.date, o.who, o.cat, o.equip, o.title, o.body, o.start, o.end, status(o)[1], o.note])];
   const url = URL.createObjectURL(new Blob([toCSV(rows)], { type: "text/csv;charset=utf-8" }));
   const a = h("a", { href: url, download: `운전지시_${today()}.csv` });
   document.body.append(a); a.click(); a.remove();
@@ -115,8 +121,9 @@ async function showDetail(id) {
   const [cls, label] = status(o);
   const photoBox = h("div", { class: "photos" }, o.photoCount ? "사진 불러오는 중…" : null);
   const readBox = h("div", {});
-  const dl = h("dl", {}, [["문서번호", o.no || "-"], ["지시일", o.date], ["지시자", o.who], ["대상 설비", o.equip || "-"],
-    ["적용 기간", `${o.start || o.date} ~ ${o.end || "별도 해제 시까지"}`]].map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]).flat());
+  const dl = h("dl", {}, [["문서번호", o.no || "-"], ["지시일", o.date], ["지시자", o.who], o.cat ? ["분류", o.cat] : null, ["대상 설비", o.equip || "-"],
+    ["적용 기간", `${o.start || o.date} ~ ${o.end || "별도 해제 시까지"}`], o.src ? ["출처", o.src] : null, o.note ? ["비고", o.note] : null]
+    .filter(Boolean).map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]).flat());
   let buttons;
   if (isAdmin()) {
     let armed = false;
@@ -127,6 +134,8 @@ async function showDetail(id) {
         if (!armed) { armed = true; b.textContent = "한 번 더 누르면 삭제"; return; }
         await api.deleteOrder(o); showList(); say("삭제했습니다.");
       }, "danger")];
+  } else if (o.archive) {
+    buttons = [h("span", { class: "sub" }, "과거 자료예요. 확인하지 않아도 돼요.")];
   } else {
     const r = readState(o), mine = myReads.get(o.id);
     buttons = r === "ok" ? [h("strong", {}, `${stamp(mine.at)} 확인함`)]
@@ -140,7 +149,7 @@ async function showDetail(id) {
     const photos = await api.getPhotos(o);
     if (token !== screen) return;
     photoBox.replaceChildren(...photos.filter(p => p.startsWith("data:image/")).map((p, i) => h("figure", {}, h("img", { src: p, alt: "첨부 사진 " + (i + 1) }))));
-    if (!isAdmin()) return;
+    if (!isAdmin() || o.archive) return;
     const [reads, members] = await Promise.all([api.getReads(o.id), api.listMembers()]);
     if (token !== screen) return;
     const done = new Map(reads.filter(r => r.rev >= o.rev).map(r => [r.uid, r]));
@@ -169,9 +178,15 @@ async function showForm(old) {
   }
   const o = old || { no: "", date: today(), who: "팀장", equip: "", title: "", body: "", start: "", end: "" };
   const input = (id, type, value) => h("input", { id, type, value });
-  const f = { no: input("f-no", "text", o.no), date: input("f-date", "date", o.date), who: select("f-who", ISSUERS.map(i => [i, i]), o.who),
+  const listInput = (id, value, list) => h("input", { id, type: "text", value, list });
+  const f = { no: input("f-no", "text", o.no), date: input("f-date", "date", o.date), who: listInput("f-who", o.who, "dl-who"),
+    cat: listInput("f-cat", o.cat || "", "dl-cat"),
     equip: input("f-equip", "text", o.equip), title: input("f-title", "text", o.title), body: h("textarea", { id: "f-body", value: o.body }),
+    note: h("textarea", { id: "f-note", value: o.note || "", style: "min-height:70px" }),
     start: input("f-start", "date", o.start), end: input("f-end", "date", o.end) };
+  const datalist = (id, values) => h("datalist", { id }, values.map(v => h("option", { value: v })));
+  const archiveBox = h("input", { type: "checkbox", id: "f-archive", style: "width:auto;margin-right:8px" });
+  archiveBox.checked = !!o.archive;
   const preview = h("div", { class: "photos" }), err = h("div", { class: "msg err", role: "alert" });
   const drawPhotos = () => preview.replaceChildren(...photos.map((p, i) => h("figure", {}, h("img", { src: p, alt: "첨부 사진 " + (i + 1) }),
     h("button", { type: "button", class: "danger", onclick: () => { photos.splice(i, 1); changedPhotos = true; drawPhotos(); } }, "사진 빼기"))));
@@ -194,7 +209,7 @@ async function showForm(old) {
     if (!v.date) return void (err.textContent = "지시일을 선택하세요.");
     if (v.end && v.end < (v.start || v.date)) return void (err.textContent = "종료일이 시작일보다 빠릅니다.");
     if (busy) return void (err.textContent = "사진을 처리하는 중입니다. 잠시 후 저장하세요.");
-    const next = { id: uid(), closed: false, rev: 1, photoCount: 0, ...(old || {}), ...v };
+    const next = { id: uid(), closed: false, rev: 1, photoCount: 0, ...(old || {}), ...v, archive: archiveBox.checked };
     if (old && reconfirm.checked) next.rev = old.rev + 1;
     submit.disabled = true;
     try {
@@ -207,11 +222,61 @@ async function showForm(old) {
   } },
     h("h2", {}, old ? "지시 수정" : "새 지시 등록"),
     field("제목 (필수)", f.title),
-    h("div", { class: "grid" }, field("지시일", f.date), field("지시자", f.who), field("문서번호", f.no), field("대상 설비", f.equip), field("적용 시작일", f.start), field("종료일 (없으면 비움)", f.end)),
-    field("지시 내용", f.body), field(`문서 사진 (최대 ${MAX_PHOTOS}장)`, pick), preview,
+    h("div", { class: "grid" }, field("지시일", f.date), field("지시자", f.who), field("분류", f.cat), field("문서번호", f.no), field("대상 설비", f.equip), field("적용 시작일", f.start), field("종료일 (없으면 비움)", f.end)),
+    datalist("dl-who", [...new Set([...ISSUERS, ...uniq("who")])]), datalist("dl-cat", uniq("cat")),
+    field("지시 내용", f.body), field("비고", f.note), field(`문서 사진 (최대 ${MAX_PHOTOS}장)`, pick), preview,
+    h("label", {}, archiveBox, "과거 자료로 두기 (팀원이 확인하지 않아도 됨)"),
     old ? h("label", {}, reconfirm, "팀원이 다시 확인하도록 하기") : null, err,
     h("div", { class: "actions" }, submit, h("button", { type: "button", onclick: () => old ? showDetail(old.id) : showList() }, "취소"))));
   drawPhotos();
+}
+
+/* 자료 가져오기 (관리자): 정리해 둔 .json 파일을 한꺼번에 등록 */
+const isDate = v => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+function cleanImport(o) {
+  const s = (v, max = 20000) => (typeof v === "string" ? v.slice(0, max) : "");
+  if (!o || typeof o.id !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(o.id) || !s(o.title) || !isDate(o.date)) return null;
+  return { id: o.id, no: s(o.no, 80), date: o.date, who: s(o.who, 80), equip: s(o.equip, 120), title: s(o.title, 300), body: s(o.body),
+    start: isDate(o.start) ? o.start : "", end: isDate(o.end) ? o.end : "", closed: o.closed === true, rev: 1, photoCount: 0,
+    cat: s(o.cat, 80), note: s(o.note, 2000), src: s(o.src, 80), archive: o.archive === true };
+}
+
+function showImport() {
+  say("");
+  let pending = [];
+  const result = h("div", {}), file = h("input", { type: "file", id: "imp-file", accept: ".json,application/json" });
+  const progress = h("div", { class: "sub", role: "status" });
+  const go = action("등록하기", async b => {
+    const total = pending.length;
+    for (let i = 0; i < total; i += 25) {
+      const part = pending.slice(i, i + 25);
+      await api.importOrders(part);
+      progress.textContent = `${Math.min(i + 25, total)} / ${total}건 등록함`;
+    }
+    pending.forEach(o => { if (!orders.some(x => x.id === o.id)) orders.push(o); });
+    sortOrders(); showList(); say(`${total}건을 등록했습니다.`);
+  }, "primary");
+  go.hidden = true;
+  file.addEventListener("change", async () => {
+    result.replaceChildren(); progress.textContent = ""; go.hidden = true; pending = [];
+    const f = file.files[0]; if (!f) return;
+    let data;
+    try { data = JSON.parse(await f.text()); if (data.app !== "oporder-import" || !Array.isArray(data.orders)) throw new Error("format"); }
+    catch (e) { result.replaceChildren(h("div", { class: "msg err" }, "이 앱용 가져오기 파일(.json)이 아닙니다.")); return; }
+    const have = new Set(orders.map(o => o.id));
+    const all = data.orders.map(cleanImport).filter(Boolean);
+    pending = all.filter(o => !have.has(o.id));
+    const cnt = {}; pending.forEach(o => { const t = status(o)[1]; cnt[t] = (cnt[t] || 0) + 1; });
+    result.replaceChildren(h("div", { class: "panel" }, h("h3", {}, `${all.length}건을 읽었어요`),
+      h("dl", {}, [["새로 등록", `${pending.length}건 (${Object.entries(cnt).map(([k, v]) => `${k} ${v}`).join(", ") || "없음"})`],
+        ["이미 있어서 건너뜀", `${all.length - pending.length}건`], ["읽지 못함", `${data.orders.length - all.length}건`]]
+        .map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]).flat()),
+      h("div", { class: "sub" }, "예: " + pending.slice(0, 3).map(o => o.title).join(" / "))));
+    go.hidden = pending.length === 0;
+  });
+  open(back(), h("div", { class: "panel" }, h("h2", {}, "자료 가져오기"),
+    h("div", { class: "sub" }, "정리해 둔 가져오기 파일(.json)을 고르면 건수를 먼저 보여 드려요. 이미 등록된 건은 덮어쓰지 않고 건너뛰어요."),
+    field("가져오기 파일", file), result, progress, h("div", { class: "actions" }, go)));
 }
 
 /* 사용자 관리 (관리자) */

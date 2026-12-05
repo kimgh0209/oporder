@@ -35,6 +35,10 @@ export function createDemo() {
       if (i >= 0) orders[i] = o; else orders.push(o);
       emit();
     },
+    async importOrders(list) {
+      list.forEach(o => { if (!orders.some(x => x.id === o.id)) orders.push({ ...o }); });
+      emit();
+    },
     async deleteOrder(o) {
       orders = orders.filter(x => x.id !== o.id);
       reads = reads.filter(r => r.orderId !== o.id);
