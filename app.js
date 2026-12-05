@@ -57,6 +57,28 @@ function matches(o) {
   return filter.q.toLowerCase().split(/\s+/).every(w => hay.includes(w));
 }
 
+// 목록에서 바로 종료 처리 (관리자). 기한이 지나 저절로 종료된 건에는 버튼이 없습니다.
+function quickClose(o) {
+  if (status(o)[0] === "end" && !o.closed) return null;
+  const closing = !o.closed, short = o.title.length > 28 ? o.title.slice(0, 28) + "…" : o.title;
+  return action(closing ? "종료" : "다시 진행", async () => {
+    await api.saveOrder({ ...o, closed: closing }, null);
+    const i = orders.findIndex(x => x.id === o.id);
+    if (i >= 0) orders[i] = { ...o, closed: closing };
+    if (redrawList) redrawList();
+    say(`"${short}" ${closing ? "종료 처리했어요." : "다시 진행으로 바꿨어요."} `);
+    msgEl.append(h("button", { type: "button", class: "undo", onclick: async () => {
+      try {
+        await api.saveOrder({ ...o }, null);
+        const j = orders.findIndex(x => x.id === o.id);
+        if (j >= 0) orders[j] = o;
+        if (redrawList) redrawList();
+        say("되돌렸어요.");
+      } catch (e) { console.error(e); fail(); }
+    } }, "되돌리기"));
+  }, "quick");
+}
+
 function showList() {
   const list = h("div", { class: "list" }), tabs = h("div", { class: "tabs" }), count = h("div", { class: "sub" });
   const draw = () => {
@@ -73,12 +95,14 @@ function showList() {
     }
     list.replaceChildren(...found.map(o => {
       const [cls, label] = status(o), r = readState(o);
-      return h("button", { type: "button", class: "row", onclick: () => { say(""); showDetail(o.id); } },
+      const rowBtn = h("button", { type: "button", class: "row", onclick: () => { say(""); showDetail(o.id); } },
         h("span", { class: "date" }, h("span", {}, o.date.slice(0, 4)), h("b", {}, o.date.slice(5).replace("-", "."))),
         h("span", { class: "body" }, h("strong", {}, o.title),
           h("span", { class: "meta" }, h("span", { class: "pill " + cls }, label), o.cat ? h("span", { class: "cat" }, o.cat) : null, o.who,
             o.equip ? "· " + o.equip : null, o.photoCount ? "· 사진 " + o.photoCount : null,
             isAdmin() || o.archive ? null : r === "ok" ? "· 확인함" : h("span", { class: "todo" }, r === "old" ? "수정됨 · 다시 확인" : "미확인"))));
+      const quick = isAdmin() ? quickClose(o) : null;
+      return quick ? h("div", { class: "item" }, rowBtn, quick) : rowBtn;
     }));
   };
   const set = k => e => { filter[k] = e.target.value; draw(); };
