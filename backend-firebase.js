@@ -44,13 +44,13 @@ export function createFirebase(config) {
     pushId: async endpoint => me.uid + "_" + [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(endpoint)))].slice(0, 10).map(b => b.toString(16).padStart(2, "0")).join(""),
     async savePush(sub) {
       const j = sub.toJSON(), id = await this.pushId(sub.endpoint);
-      await setDoc(doc(db, "push", id), { uid: me.uid, name: me.name, endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, at: serverTimestamp() });
+      await setDoc(doc(db, "push", id), { uid: me.uid, name: me.name, role: me.role, endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, at: serverTimestamp() });
     },
     async removePush(endpoint) { await deleteDoc(doc(db, "push", await this.pushId(endpoint))); },
     // 새 지시를 올린 뒤 팀원에게 알림을 보내 달라고 알림 서버에 요청
-    async notifyNewOrder(url) {
+    async notifyNewOrder(url, audience = "all") {
       const token = await auth.currentUser.getIdToken();
-      const r = await fetch(url, { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: "{}" });
+      const r = await fetch(url, { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify({ audience }) });
       if (!r.ok) throw new Error("push " + r.status);
       return r.json();
     },
@@ -60,7 +60,18 @@ export function createFirebase(config) {
       await reauthenticateWithCredential(auth.currentUser, EmailAuthProvider.credential(auth.currentUser.email, oldPw));
       await updatePassword(auth.currentUser, newPw);
     },
-    watchOrders: (cb, fail) => onSnapshot(collection(db, "orders"), s => cb(rows(s)), fail),
+    // 팀원은 '전체' 공개 지시만 불러옵니다. (파트장·팀장·관리자는 전부) 보안 규칙도 같은 기준으로 막습니다.
+    watchOrders: (cb, fail) => onSnapshot(
+      ["admin", "editor", "part"].includes(me.role) ? collection(db, "orders") : query(collection(db, "orders"), where("audience", "==", "all")),
+      s => cb(rows(s)), fail),
+    // 공개 범위 표시가 없는 예전 자료에 '전체'를 한 번 달아 줍니다 (관리자만 가능).
+    async fillAudience(list) {
+      for (let i = 0; i < list.length; i += 25) {
+        const batch = writeBatch(db);
+        list.slice(i, i + 25).forEach(o => batch.update(doc(db, "orders", o.id), { audience: "all" }));
+        await batch.commit();
+      }
+    },
     watchMyReads: (cb, fail) => onSnapshot(query(collection(db, "reads"), where("uid", "==", me.uid)),
       s => cb(s.docs.map(d => toRead(d.data()))), fail),
     async saveOrder(order, newPhotos) {

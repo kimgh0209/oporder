@@ -9,6 +9,7 @@ const blank = () => ({ q: "", status: "all", who: "", cat: "", from: "", to: "",
 let api, me, orders = [], myReads = new Map(), filter = blank(), stops = [];
 let screen = 0;          // 화면이 바뀌면 늦게 도착한 결과를 버립니다.
 let redrawList = null;
+let filling = false;
 
 const say = (t, err) => { msgEl.textContent = t || ""; msgEl.className = "msg" + (err ? " err" : ""); };
 const isAdmin = () => !!me && me.role === "admin";
@@ -216,7 +217,7 @@ function showList() {
       const rowBtn = h("button", { type: "button", class: "row", onclick: () => { if (selecting) toggle(o.id); else { say(""); showDetail(o.id); } } },
         h("span", { class: "date" }, h("span", {}, o.date.slice(0, 4)), h("b", {}, o.date.slice(5).replace("-", "."))),
         h("span", { class: "body" }, h("strong", {}, o.title),
-          h("span", { class: "meta" }, h("span", { class: "pill " + cls }, label), o.cat ? h("span", { class: "cat" }, o.cat) : null, o.who,
+          h("span", { class: "meta" }, h("span", { class: "pill " + cls }, label), o.audience === "leaders" ? h("span", { class: "cat lead" }, "파트장 이상만") : null, o.cat ? h("span", { class: "cat" }, o.cat) : null, o.who,
             o.equip ? "· " + o.equip : null, o.photoCount ? "· 사진 " + o.photoCount : null,
             canEdit(o) || o.archive ? null : r === "ok" ? "· 확인함" : h("span", { class: "todo" }, r === "old" ? "수정됨 · 다시 확인" : "미확인"))));
       if (selecting) {
@@ -275,7 +276,7 @@ async function showDetail(id) {
   const [cls, label] = status(o);
   const photoBox = h("div", { class: "photos" }, o.photoCount ? "사진 불러오는 중…" : null);
   const readBox = h("div", {});
-  const dl = h("dl", {}, [o.no ? ["문서번호", o.no] : null, ["지시일", o.date], ["지시자", o.who], o.cat ? ["분류", o.cat] : null, ["대상 설비", o.equip || "-"],
+  const dl = h("dl", {}, [o.no ? ["문서번호", o.no] : null, ["지시일", o.date], ["지시자", o.who], o.cat ? ["분류", o.cat] : null, ["대상 설비", o.equip || "-"], o.audience === "leaders" ? ["공개 범위", "파트장 이상만 (팀원에게는 안 보여요)"] : null,
     ["적용 기간", `${o.start || o.date} ~ ${o.end || "별도 해제 시까지"}`], o.src ? ["출처", o.src] : null, o.note ? ["비고", o.note] : null]
     .filter(Boolean).map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]).flat());
   let buttons;
@@ -307,7 +308,8 @@ async function showDetail(id) {
     const [reads, members] = await Promise.all([api.getReads(o.id), api.listMembers()]);
     if (token !== screen) return;
     const done = new Map(reads.filter(r => r.rev >= o.rev).map(r => [r.uid, r]));
-    const targets = members.filter(m => m.active && m.role !== "admin" && m.uid !== o.authorUid);
+    const targets = members.filter(m => m.active && m.role !== "admin" && m.uid !== o.authorUid
+      && (o.audience !== "leaders" || m.role === "part" || m.role === "editor"));
     const confirmed = targets.filter(m => done.has(m.uid));
     readBox.replaceChildren(h("section", { class: "panel" },
       h("h3", {}, `확인 현황: ${targets.length}명 중 ${confirmed.length}명`),
@@ -346,6 +348,8 @@ async function showForm(old) {
   equipSel.addEventListener("change", () => { syncEquip(); if (!equipTxt.hidden) equipTxt.focus(); });
   syncEquip();
   const getEquip = () => (equipSel.value === "__custom" ? equipTxt.value.trim() : equipSel.value);
+  // 공개 범위: 전체(팀원 포함) / 파트장 이상만
+  const audSel = select("f-aud", [["all", "전체 (팀원 포함)"], ["leaders", "파트장 이상만"]], o.audience || "all");
   const datalist = (id, values) => h("datalist", { id }, values.map(v => h("option", { value: v })));
   const archiveBox = h("input", { type: "checkbox", id: "f-archive", style: "width:auto;margin-right:8px" });
   archiveBox.checked = !!o.archive;
@@ -383,7 +387,7 @@ async function showForm(old) {
     if (!v.date) return void (err.textContent = "지시일을 선택하세요.");
     if (v.end && v.end < (v.start || v.date)) return void (err.textContent = "종료일이 시작일보다 빠릅니다.");
     if (busy) return void (err.textContent = "사진을 처리하는 중입니다. 잠시 후 저장하세요.");
-    const next = { id: uid(), closed: false, rev: 1, photoCount: 0, authorUid: me.uid, ...(old || {}), ...v, archive: isAdmin() ? archiveBox.checked : false };
+    const next = { id: uid(), closed: false, rev: 1, photoCount: 0, authorUid: me.uid, ...(old || {}), ...v, audience: audSel.value === "leaders" ? "leaders" : "all", archive: isAdmin() ? archiveBox.checked : false };
     if (old && reconfirm.checked) next.rev = old.rev + 1;
     submit.disabled = true;
     try {
@@ -394,7 +398,7 @@ async function showForm(old) {
       sortOrders(); showDetail(next.id); say("저장했습니다.");
       if (!old && notifyBox.checked && !next.archive && pushConfig.pushWorkerUrl) {
         say("저장했습니다. 팀원에게 알림을 보내는 중…");
-        api.notifyNewOrder(pushConfig.pushWorkerUrl)
+        api.notifyNewOrder(pushConfig.pushWorkerUrl, next.audience)
           .then(r => say(`저장했습니다. 알림을 ${r.ok}명에게 보냈어요.`))
           .catch(() => say("지시는 저장했지만 알림은 보내지 못했어요.", true));
       }
@@ -402,7 +406,7 @@ async function showForm(old) {
   } },
     h("h2", {}, old ? "지시 수정" : "새 지시 등록"),
     field("제목 (필수)", f.title),
-    h("div", { class: "grid" }, field("지시일", f.date), field("지시자", f.who), field("대상 설비", h("div", { class: "equip" }, equipSel, equipTxt)), field("적용 시작일", f.start), field("종료일 (없으면 비움)", f.end)),
+    h("div", { class: "grid" }, field("지시일", f.date), field("지시자", f.who), field("대상 설비", h("div", { class: "equip" }, equipSel, equipTxt)), field("공개 범위", audSel), field("적용 시작일", f.start), field("종료일 (없으면 비움)", f.end)),
     datalist("dl-who", [...new Set([...ISSUERS, ...uniq("who")])]),
     field("지시 내용", f.body), field("비고", f.note),
     h("section", { class: "photosec" }, h("h3", {}, "사진·캡처 첨부"),
@@ -422,7 +426,7 @@ function cleanImport(o) {
   if (!o || typeof o.id !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(o.id) || !s(o.title) || !isDate(o.date)) return null;
   return { id: o.id, no: s(o.no, 80), date: o.date, who: s(o.who, 80), equip: s(o.equip, 120), title: s(o.title, 300), body: s(o.body),
     start: isDate(o.start) ? o.start : "", end: isDate(o.end) ? o.end : "", closed: o.closed === true, rev: 1, photoCount: 0,
-    cat: s(o.cat, 80), note: s(o.note, 2000), src: s(o.src, 80), archive: o.archive === true };
+    cat: s(o.cat, 80), note: s(o.note, 2000), src: s(o.src, 80), audience: "all", archive: o.archive === true };
 }
 
 function showImport() {
@@ -582,7 +586,15 @@ function onUser(user, problem) {
   showList();
   syncPush();
   const lost = e => { console.error(e); say("자료를 불러오지 못했습니다. 인터넷 연결과 권한을 확인하세요.", true); };
-  stops.push(api.watchOrders(list => { orders = list; sortOrders(); if (redrawList) redrawList(); }, lost));
+  stops.push(api.watchOrders(list => {
+    orders = list; sortOrders(); if (redrawList) redrawList();
+    // 공개 범위 표시가 없는 예전 자료에는 관리자가 로그인할 때 '전체'를 한 번 달아 줍니다.
+    const missing = orders.filter(o => !o.audience);
+    if (isAdmin() && missing.length && !filling) {
+      filling = true;
+      api.fillAudience(missing).catch(e => console.error(e)).finally(() => { filling = false; });
+    }
+  }, lost));
   stops.push(api.watchMyReads(list => { myReads = new Map(list.map(r => [r.orderId, r])); if (redrawList) redrawList(); }, lost));
 }
 
